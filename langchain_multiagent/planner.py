@@ -207,12 +207,6 @@ def _cell_typing_step() -> PlanStep:
                 context_key="adata_id",
             ),
             ParameterPrompt(
-                name="marker_sets",
-                prompt=PARAMETER_PROMPTS["cell_typing"]["marker_sets"],
-                type=str,
-                optional=True,
-            ),
-            ParameterPrompt(
                 name="tissue_type",
                 prompt=PARAMETER_PROMPTS["cell_typing"]["tissue_type"],
                 type=str,
@@ -220,24 +214,10 @@ def _cell_typing_step() -> PlanStep:
                 context_key="tissue_type",
             ),
             ParameterPrompt(
-                name="expected_types",
-                prompt=PARAMETER_PROMPTS["cell_typing"]["expected_types"],
-                type=str,
-                optional=True,
-                context_key="expected_cell_types",
-            ),
-            ParameterPrompt(
                 name="question",
                 prompt=PARAMETER_PROMPTS["cell_typing"]["question"],
                 type=str,
                 optional=True,
-            ),
-            ParameterPrompt(
-                name="method",
-                prompt=PARAMETER_PROMPTS["cell_typing"]["method"],
-                type=str,
-                default="scanpy",
-                choices=["scanpy", "celltypist", "automated"],
             ),
             ParameterPrompt(
                 name="output_key",
@@ -281,6 +261,12 @@ class PlanBuilder:
     def identifier_to_bundle(self) -> Dict[str, str]:
         return self._identifier_to_bundle
 
+    def get_step_by_id(self, identifier: str) -> Optional[PlanStep]:
+        for step in [*self._core_steps, *self._optional_steps.values()]:
+            if step.identifier == identifier:
+                return step
+        return None
+
     def set_context(self, context: Optional[Dict[str, Any]]) -> None:
         self._context = dict(context) if context else {}
 
@@ -302,6 +288,7 @@ class PlannerContext:
     metadata_columns: Optional[Iterable[str]] = None
     extra_context: str = "Unknown"
     required_steps: Optional[Sequence[str]] = None
+    metadata_summary: Optional[str] = None
 
     def as_prompt_kwargs(self, available_steps_text: str, command: str) -> Dict[str, Any]:
         return {
@@ -313,13 +300,14 @@ class PlannerContext:
             "metadata_columns": ", ".join(self.metadata_columns) if self.metadata_columns else "Unknown",
             "extra_context": self.extra_context or "Unknown",
             "required_steps": ", ".join(self.required_steps) if self.required_steps else "None",
+            "metadata_summary": self.metadata_summary or "None",
         }
 
 
 class LLMPlanBuilder(PlanBuilder):
     """Plan builder that queries an LLM to choose analysis steps."""
 
-    DEFAULT_MODEL_NAME = "gpt-4o-mini"
+    DEFAULT_MODEL_NAME = "gpt-4"
 
     def __init__(
         self,
@@ -389,6 +377,7 @@ class LLMPlanBuilder(PlanBuilder):
             metadata_columns=raw_context.get("metadata_columns"),
             extra_context=raw_context.get("extra_context", raw_context.get("notes", "Unknown")),
             required_steps=raw_context.get("required_steps"),
+            metadata_summary=raw_context.get("metadata_summary"),
         )
         available_steps_text = self._format_available_steps()
         prompt_kwargs = context.as_prompt_kwargs(available_steps_text, command)

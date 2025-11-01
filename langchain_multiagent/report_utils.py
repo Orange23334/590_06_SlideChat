@@ -10,7 +10,17 @@ import tempfile
 
 from matplotlib.figure import Figure
 from PIL import Image, ImageDraw, ImageFont
-from pypdf import PdfReader, PdfWriter
+from pypdf import PdfReader, PdfWriter, Transformation
+
+try:
+    RESAMPLE_LANCZOS = Image.Resampling.LANCZOS  # type: ignore[attr-defined]
+except AttributeError:  # Pillow < 10
+    RESAMPLE_LANCZOS = Image.LANCZOS  # type: ignore[attr-defined]
+
+TARGET_PAGE_WIDTH_PT = 595
+TARGET_PAGE_HEIGHT_PT = 842
+TARGET_IMAGE_WIDTH = 1400
+TARGET_IMAGE_HEIGHT = int(round(TARGET_IMAGE_WIDTH * TARGET_PAGE_HEIGHT_PT / TARGET_PAGE_WIDTH_PT))
 
 if TYPE_CHECKING:  # pragma: no cover - import cycles avoided at runtime
     from .agent import ExecutionLogEntry
@@ -30,6 +40,34 @@ def ensure_directory(path: Union[str, Path]) -> Path:
     resolved = Path(path)
     resolved.parent.mkdir(parents=True, exist_ok=True)
     return resolved
+
+
+def _append_scaled_page(writer: PdfWriter, page: "PageObject") -> None:  # pragma: no cover - PDF layout helper
+    try:
+        width = float(page.mediabox.width)
+        height = float(page.mediabox.height)
+    except Exception:
+        writer.add_page(page)
+        return
+
+    if width <= 0 or height <= 0:
+        writer.add_page(page)
+        return
+
+    scale = min(TARGET_PAGE_WIDTH_PT / width, TARGET_PAGE_HEIGHT_PT / height)
+    new_width = width * scale
+    new_height = height * scale
+    translate_x = (TARGET_PAGE_WIDTH_PT - new_width) / 2.0
+    translate_y = (TARGET_PAGE_HEIGHT_PT - new_height) / 2.0
+
+    blank_page = writer.add_blank_page(width=TARGET_PAGE_WIDTH_PT, height=TARGET_PAGE_HEIGHT_PT)
+    transformation = Transformation().scale(scale, scale).translate(translate_x, translate_y)
+    try:
+        blank_page.merge_transformed_page(page, transformation)
+    except Exception:
+        # Fallback: if transformation merge fails, add the original page instead
+        writer.pages.pop()  # remove blank page we just added
+        writer.add_page(page)
 
 
 def save_figure(figure: Figure, output_path: Union[str, Path], close: bool = True, tight_layout: bool = True) -> Path:
@@ -66,24 +104,32 @@ def save_figure(figure: Figure, output_path: Union[str, Path], close: bool = Tru
 # ---------------------------------------------------------------------------
 
 
-def collect_figure_paths(payload: Any, accumulator: Optional[set[str]] = None) -> List[str]:
-    """Walk an arbitrary payload and return all figure file paths contained within."""
+def collect_figure_paths(
+    payload: Any,
+    accumulator: Optional[List[str]] = None,
+    seen: Optional[set[str]] = None,
+) -> List[str]:
+    """Walk an arbitrary payload and return figure paths in discovery order."""
 
     if accumulator is None:
-        accumulator = set()
+        accumulator = []
+    if seen is None:
+        seen = set()
 
     if isinstance(payload, dict):
         for value in payload.values():
-            collect_figure_paths(value, accumulator)
+            collect_figure_paths(value, accumulator, seen)
     elif isinstance(payload, (list, tuple, set)):
         for value in payload:
-            collect_figure_paths(value, accumulator)
+            collect_figure_paths(value, accumulator, seen)
     elif isinstance(payload, str):
         suffix = Path(payload).suffix.lower()
         if suffix in {".png", ".jpg", ".jpeg", ".pdf"} and Path(payload).exists():
-            accumulator.add(payload)
+            if payload not in seen:
+                seen.add(payload)
+                accumulator.append(payload)
 
-    return sorted(accumulator)
+    return accumulator
 
 
 def _create_placeholder_pdf(output_path: Path, message: str) -> None:
@@ -109,7 +155,7 @@ def figures_to_pdf(figure_paths: Iterable[str], output_path: Union[str, Path], p
                 try:
                     reader = PdfReader(str(path))
                     for page in reader.pages:
-                        writer.add_page(page)
+                        _append_scaled_page(writer, page)
                 except Exception as exc:  # noqa: BLE001
                     LOGGER.warning("Failed to merge PDF %s: %s", path, exc)
             elif suffix in {".png", ".jpg", ".jpeg"}:
@@ -117,13 +163,19 @@ def figures_to_pdf(figure_paths: Iterable[str], output_path: Union[str, Path], p
                     image = Image.open(path)
                     if image.mode in {"RGBA", "LA"}:
                         image = image.convert("RGB")
+                    orig_width, orig_height = image.size
+                    if orig_width > 0 and orig_height > 0:
+                        scale = TARGET_IMAGE_WIDTH / float(orig_width)
+                        new_width = TARGET_IMAGE_WIDTH
+                        new_height = max(1, int(round(orig_height * scale)))
+                        image = image.resize((new_width, new_height), RESAMPLE_LANCZOS)
                     with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
                         temp_path = Path(tmp.name)
                     image.save(temp_path, format="PDF")
                     temp_files.append(temp_path)
                     reader = PdfReader(str(temp_path))
                     for page in reader.pages:
-                        writer.add_page(page)
+                        _append_scaled_page(writer, page)
                 except Exception as exc:  # noqa: BLE001
                     LOGGER.warning("Failed to convert image %s to PDF: %s", path, exc)
             else:
@@ -194,5 +246,3 @@ def serialise_logs(logs: Sequence["ExecutionLogEntry"], output_path: Union[str, 
     destination = ensure_directory(output_path)
     destination.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     return destination
-
-``

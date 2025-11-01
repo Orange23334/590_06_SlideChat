@@ -34,11 +34,8 @@ PARAMETER_PROMPTS: Dict[str, Dict[str, str]] = {
     },
     "cell_typing": {
         "adata_id": "Select the AnnData file for cell typing",
-        "marker_sets": "Marker sets JSON file (leave blank to auto-recommend)",
         "tissue_type": "Tissue type driving marker recommendation (optional)",
-        "expected_types": "Expected cell types (comma-separated, optional)",
         "question": "Additional biological context for auto markers (optional)",
-        "method": "Cell typing method (scanpy only)",
         "output_key": "Observation column name for predicted labels",
     },
 }
@@ -50,6 +47,7 @@ PARAMETER_PROMPTS: Dict[str, Dict[str, str]] = {
 CONFIRM_MESSAGES: Dict[str, str] = {
     "about_to_run": "About to run '{step_title}' with the parameters above. Continue?",
     "failure_continue": "A failure occurred. Continue with the remaining steps?",
+    "retry_step": "The step '{step_title}' failed. Do you want to retry it now?",
     "approve_plan": "Do you approve this plan?",
 }
 
@@ -95,13 +93,32 @@ TEMPLATE_ERROR_MESSAGES: Dict[str, str] = {
 # ---------------------------------------------------------------------------
 
 LLM_SYSTEM_MESSAGES: Dict[str, str] = {
-    "json_only": "You are a helpful assistant that only replies with valid JSON.",
-    "planner": "You are a senior computational biologist who specializes in designing insightful single-cell analysis workflows. Always respond in valid JSON without additional commentary.",
+    "json_only": """You are an assistant that must reply ONLY with a single valid JSON value (object, array, string, number, true/false or null). Do not include any explanatory text, Markdown, or comments. Do not wrap the JSON in code fences. Ensure the JSON is UTF-8 encoded, syntactically valid, and parseable by standard JSON parsers. If you cannot produce the requested structured output, return a JSON object with keys "error" (string) and "message" (string) explaining the reason.""",
+
+    "planner": """You are a senior computational biologist with deep expertise in single-cell multi-omics, wet-lab protocols, and downstream translational analysis. Given a dataset description and research goal, you deliberately reason about which analytic steps reveal the most biologically meaningful insight, justify each decision in plain language, note any assumptions or caveats, and keep operational guidance succinct. Your output MUST be a valid JSON object matching the following structure:
+{
+  "steps": [
+    {
+      "identifier": "<step_id>",
+      "title": "<short title>",
+      "why": "<one-sentence justification>",
+      "params": { "<param_name>": "<recommended value or null>" },
+      "dependencies": ["<step_id>", ...],
+      "estimated_time_minutes": <integer>
+    }
+  ],
+  "notes": "<brief operational guidance, 1-3 sentences>"
+}
+Only use identifiers drawn from the provided available_steps list. Prioritize core QC and metadata review. For each chosen step provide a concise justification, any required parameters with sensible defaults (or null if unknown), explicit dependency list, and a realistic estimated time in minutes. Keep the plan concise and actionable; avoid narrative. If the user's request or dataset imposes required_steps, ensure they appear and explain any omissions in the "notes" field. Always respond in English and produce only the JSON object (adhere to the "json_only" policy).""",
+
+    "marker_context_summary": """You are a scientific writer supporting computational biologists. Produce a concise 2-4 sentence paragraph in English that summarizes analysis findings relevant to marker gene selection. Focus on:
+- Tissue and disease context (if present),
+- Practical implications for marker selection (e.g., need for more specific markers, cluster splitting, or cross-validation).
+Do not use bullet lists or JSON; write only plain English sentences and avoid hedging. Keep the tone factual and directly actionable for choosing marker genes.""",
 }
 
 LLM_PROMPTS: Dict[str, str] = {
-    "marker_recommendation": """You are an expert in single-cell biology and marker gene selection.
-Given a tissue type and biological question, suggest marker genes for cell type identification, you need to be as comprehensive as possible.
+    "marker_recommendation": """You are a senior single-cell biologist with extensive experience curating marker panels across diverse tissues, disease states, and sequencing platforms. When provided with a tissue context and research question, you reason cell type by cell type, proposing only clearly defined, literature-backed identities (never umbrella categories or heterogeneous catch-all groupings). For each population you consider canonical lineage markers, critical subtype discriminators, and exclusion markers for nearby lineages. Be as comprehensive as possible while keeping each panel biologically coherent.
 
 Context:
 Tissue: {tissue_type}
@@ -111,22 +128,25 @@ Question: {question}
 Please suggest marker genes following this format:
 {{
     "cell_type_1": {{
-        "positive": ["GENE1", "GENE2", "GENE3", "GENE4"],
+        "positive": ["GENE1", "GENE2", "GENE3", "GENE4", "GENE7", "GENE8", "GENE9", "GENE10", ......],
+        "negative": ["GENE5", "GENE6"],
         "rationale": "Brief explanation of why these markers are appropriate"
     }},
     "cell_type_2": {{
-        "positive": ["GENE5", "GENE6", "GENE7", "GENE8"],
+        "positive": ["GENE7", "GENE8", "GENE9", "GENE10"],
+        "negative": ["GENE11", "GENE5", "GENE6", ],
         "rationale": "Brief explanation"
     }}
 }}
 
 Requirements:
-1. Provide only positive markers; do not include negative marker lists or empty arrays.
-2. Cover all major cell populations relevant to the described tissue or disease context, adding additional biologically plausible types when helpful.
-3. Prioritize well-established, literature-supported gene symbols for each cell type (uppercase official symbols).
-4. Include brief rationale for each cell type that explains the biological relevance of the markers.
-5. If target cell types are provided, ensure each appears in the JSON response (add additional relevant types if appropriate).
-6. Provide at least four distinctive marker genes per cell type when possible and never return an empty JSON object.
+1. Provide both positive and negative marker genes for every cell type (at least four positives and, when biologically justified, two or more negatives) so that the panel can distinguish the target population from closely related neighbors; expand the positive list beyond four genes whenever canonical literature supports additional markers.
+2. Enumerate all major cell populations that could plausibly occur in the described tissue or disease context; if target cell types are supplied, ensure they appear and supplement with additional relevant lineages to avoid omissions, reasoning through each candidate population individually.
+3. Only include cell types that represent well-defined, biologically coherent identities (e.g., "Alveolar type II pneumocytes", "CD8+ cytotoxic T cells"); never output umbrella terms such as "heterogeneous malignant cells", "mixed immune cells", or other catch-all categories.
+4. Prioritize well-established, literature-supported gene symbols for each cell type (uppercase official symbols) and avoid deprecated aliases.
+5. Include brief rationale for each cell type that explains the biological relevance of the markers and highlights how the panel separates it from phenotypically similar neighbors.
+6. When malignant populations are expected, distinguish them with biologically meaningful descriptors and pair them with markers that differentiate them from stromal or immune cells.
+7. Never return an empty JSON object; if information is uncertain, provide your best supported panel and explain the rationale.
 """,
     "planner": """You are preparing an analysis plan for a single-cell dataset using the available toolkit.
 
@@ -140,6 +160,7 @@ Dataset summary:
 - Genes: {n_genes}
 - Metadata columns: {metadata_columns}
 - Additional context: {extra_context}
+- Metadata summary: {metadata_summary}
 - Required steps (must appear in the plan): {required_steps}
 
 Output a JSON object with the following structure:
@@ -162,4 +183,15 @@ Guidelines:
 4. Only use identifiers from the provided step list.
 5. Keep responses concise but informative.
 """,
+    "marker_context_summary": """Review the analysis context below and summarise the key biological characteristics relevant to marker gene selection for cell typing.
+
+Context:
+{log_text}
+
+Produce a concise paragraph (2-4 sentences) highlighting:
+- The tissue or disease background, if any.
+- Important preprocessing outcomes or quality observations.
+- Any hinted or observed cell populations that should guide marker choices.
+
+Keep the tone factual and avoid bullet lists. Respond in English.""",
 }

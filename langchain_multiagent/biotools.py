@@ -30,6 +30,46 @@ LOG_FORMAT = (
 _ENV_LOG_LEVEL = os.getenv("BIOAGENT_LOG_LEVEL", "WARNING").upper()
 LOG_LEVEL = getattr(logging, _ENV_LOG_LEVEL, logging.WARNING)
 
+DEFAULT_FALLBACK_CELL_TYPES = [
+    "CD4+ T cells",
+    "CD8+ T cells",
+    "Regulatory T cells",
+    "B cells",
+    "Plasma cells",
+    "NK cells",
+    "Monocytes/macrophages",
+    "Dendritic cells",
+    "Endothelial cells",
+    "Fibroblasts / CAFs",
+    "Pericytes",
+    "Mast cells",
+]
+
+TISSUE_SPECIFIC_FALLBACKS = {
+    "lung": [
+        "LUAD epithelial malignant",
+        "Squamous malignant",
+        "EMT-like carcinoma",
+        "Alveolar type I",
+        "Alveolar type II",
+        "Club cells",
+        "Goblet cells",
+        "CD4+ T cells",
+        "CD8+ T cells",
+        "Regulatory T cells",
+        "B cells",
+        "Plasma cells",
+        "NK cells",
+        "Alveolar macrophages",
+        "Monocyte-derived macrophages",
+        "Dendritic cells",
+        "Endothelial cells",
+        "Fibroblasts / CAFs",
+        "Pericytes",
+        "Mast cells",
+    ],
+}
+
 root_logger = logging.getLogger()
 if not root_logger.handlers:
     logging.basicConfig(level=LOG_LEVEL, format=LOG_FORMAT)
@@ -56,89 +96,6 @@ warnings.filterwarnings(
 from .prompts import LLM_PROMPTS, LLM_SYSTEM_MESSAGES
 from .report_utils import save_figure
 
-CURATED_MARKER_LIBRARY: Dict[str, Dict[str, Any]] = {
-     "Hematopoietic stem cells": {
-         "positive": ["PROM1", "KIT", "ENG", "THY1", "HOXA9"],
-         "rationale": "Self-renewing hematopoietic stem cells enriched in bone marrow and leukemic blasts.",
-     },
-     "Common myeloid progenitors": {
-         "positive": ["MPO", "ELANE", "PRTN3", "CSF3R", "LYZ"],
-         "rationale": "Myeloid progenitors representing early granulocytic commitment often expanded in leukemia.",
-     },
-     "Granulocytes / Neutrophils": {
-         "positive": ["S100A8", "S100A9", "FCGR3B", "CXCL8", "MMP9"],
-         "rationale": "Mature neutrophil markers capturing inflammatory granulocytes.",
-     },
-     "Classical monocytes": {
-         "positive": ["LYZ", "S100A8", "S100A9", "LGALS3", "CCR2"],
-         "rationale": "Classical CD14+ monocyte markers abundant in peripheral blood.",
-     },
-     "Non-classical monocytes": {
-         "positive": ["FCGR3A", "LST1", "MS4A7", "IFITM3", "CXCL16"],
-         "rationale": "Patrolling CD16+ monocytes with interferon-responsive signatures.",
-     },
-     "Dendritic cells": {
-         "positive": ["ITGAX", "HLA-DRA", "LILRA4", "CLEC9A", "IRF7"],
-         "rationale": "Antigen-presenting dendritic cells spanning plasmacytoid and myeloid lineages.",
-     },
-     "Naive B cells": {
-         "positive": ["MS4A1", "CD79A", "CD79B", "CD19", "TCL1A"],
-         "rationale": "Naive B lymphocytes expressing canonical surface immunoglobulin components.",
-     },
-     "Memory B cells": {
-         "positive": ["CD27", "TNFRSF13B", "MEF2C", "BANK1", "IL4R"],
-         "rationale": "Antigen-experienced memory B cells prominent in adaptive immunity.",
-     },
-     "Plasma cells": {
-         "positive": ["SDC1", "MZB1", "DERL3", "XBP1", "PRDM1"],
-         "rationale": "Antibody-secreting plasma cells often expanded in malignant hematopoiesis.",
-     },
-     "CD4+ T cells": {
-         "positive": ["CD3D", "CD4", "CCR7", "IL7R", "TCF7"],
-         "rationale": "Helper T lymphocytes with central memory phenotypes.",
-     },
-     "CD8+ T cells": {
-         "positive": ["CD3D", "CD8A", "CD8B", "GZMK", "CCL5"],
-         "rationale": "Cytotoxic CD8+ T lymphocytes responding to malignant cells.",
-     },
-     "Regulatory T cells": {
-         "positive": ["FOXP3", "IL2RA", "CTLA4", "IKZF2", "TNFRSF18"],
-         "rationale": "Immune-suppressive FOXP3+ regulatory T cells found in leukemia microenvironments.",
-     },
-     "Natural killer cells": {
-         "positive": ["NKG7", "KLRD1", "PRF1", "GNLY", "FCGR3A"],
-         "rationale": "Innate cytotoxic lymphocytes targeting transformed cells.",
-     },
-     "Leukemia blasts": {
-         "positive": ["CD34", "KIT", "FLT3", "MPO", "CD38"],
-         "rationale": "Immature leukemic blasts sharing stem/progenitor markers.",
-     },
-     "Megakaryocytes / Platelets": {
-         "positive": ["PPBP", "PF4", "ITGA2B", "NRGN", "GNG11"],
-         "rationale": "Platelet-forming megakaryocytes commonly altered in hematologic disease.",
-     },
-     "Erythroid progenitors": {
-         "positive": ["HBA1", "HBB", "ALAS2", "GATA1", "KLF1"],
-         "rationale": "Developing erythroid cells reflecting red blood cell maturation.",
-     },
-     "Endothelial cells": {
-         "positive": ["PECAM1", "VWF", "KDR", "CLDN5", "ENG"],
-         "rationale": "Vascular endothelial cells supporting leukemic niches.",
-     },
-     "Pericytes / Smooth muscle": {
-         "positive": ["ACTA2", "TAGLN", "MYH11", "RGS5", "PDGFRB"],
-         "rationale": "Perivascular smooth muscle cells associated with vasculature.",
-     },
-     "Fibroblasts / Stromal": {
-         "positive": ["COL1A1", "COL1A2", "DCN", "LUM", "PDGFRA"],
-         "rationale": "Mesenchymal stromal cells forming extracellular matrix scaffolds.",
-     },
-     "Mast cells": {
-         "positive": ["TPSAB1", "CPA3", "KIT", "GATA2", "HDC"],
-         "rationale": "Histamine-producing mast cells implicated in inflammatory responses.",
-     },
-}
-
 
 def _build_output_path(
     source: Union[str, Path],
@@ -157,6 +114,21 @@ def _build_output_path(
     target_dir = Path(output_dir) if output_dir else base_path.parent
     target_dir.mkdir(parents=True, exist_ok=True)
     return str(target_dir / filename)
+
+
+def _persist_adata(adata, source: Union[str, Path], output_dir: Optional[Union[str, Path]] = None) -> str:
+    source_path = Path(source)
+    suffix = source_path.suffix or ".h5ad"
+    target_dir = Path(output_dir) if output_dir else source_path.parent
+    target_dir.mkdir(parents=True, exist_ok=True)
+    stem = source_path.stem
+    if stem.endswith("_agent"):
+        output_stem = stem
+    else:
+        output_stem = f"{stem}_agent"
+    destination = target_dir / f"{output_stem}{suffix}"
+    adata.write(destination)
+    return str(destination)
 
 class BioToolBase(Runnable):
     """Base class for all bio analysis tools implementing the Runnable interface."""
@@ -252,8 +224,14 @@ class BioToolBase(Runnable):
         yield self.invoke(input, config)
 
 # Initialize schema classes
+# ---------------------------------------------------------------------------
+# Preprocess Pipeline Tool
+# ---------------------------------------------------------------------------
+
+
 class PreprocessPipelineInput(BaseModel):
     """Input schema for the preprocessing pipeline that combines QC and embedding."""
+
     adata_id: str = Field(description="Data object handle")
     min_cells: int = Field(gt=0, description="Minimum cells per gene (must be > 0)")
     min_genes: int = Field(gt=0, description="Minimum genes per cell (must be > 0)")
@@ -263,123 +241,18 @@ class PreprocessPipelineInput(BaseModel):
         default="leiden",
         description="Observation key used for downstream coloring; defaults to Leiden clusters",
     )
-    output_dir: Optional[str] = Field(default=None, description="Directory for generated artifacts and updated AnnData")
-
-class DEToolInput(BaseModel):
-    """Input schema for DE analysis tool."""
-    adata_id: str = Field(description="Data object handle")
-    group_key: str = Field(description="Observation column to use for group comparisons")
-    log2fc_threshold: float = Field(description="Log2 fold change threshold")
-    fdr_threshold: float = Field(description="FDR threshold")
-    output_dir: Optional[str] = Field(default=None, description="Directory for differential expression outputs")
-
-class MetadataInspectorInput(BaseModel):
-    """Input schema for metadata inspection tool."""
-    file_path: str = Field(description="Path to the data file to inspect")
-
-class MarkerSet(BaseModel):
-    """Schema for marker gene set per cell type."""
-
-    positive: List[str] = Field(
-        description="Positive marker genes for this cell type (required by scanpy tl.score_genes)",
+    output_dir: Optional[str] = Field(
+        default=None,
+        description="Directory for generated artifacts and updated AnnData",
     )
-    negative: List[str] = Field(
-        default_factory=list,
-        description="Optional negative marker genes (currently ignored by the scanpy workflow)",
-    )
-    rationale: str = Field(description="Explanation of why these markers are appropriate")
 
-class CellTypingInput(BaseModel):
-    """Input schema for cell typing tool."""
-    adata_id: str = Field(description="Data object handle")
-    marker_sets: Optional[Dict[str, MarkerSet]] = Field(default=None, description="Cell type marker sets; leave blank to auto-recommend")
-    tissue_type: Optional[str] = Field(default=None, description="Tissue type used for automatic marker recommendation")
-    expected_types: Optional[List[str]] = Field(default=None, description="Expected cell types (auto recommendation focus)")
-    question: Optional[str] = Field(default=None, description="Additional biological context for marker recommendation")
-    custom_markers: Optional[Dict[str, Dict[str, List[str]]]] = Field(default=None, description="User provided markers to merge into recommendations")
-    method: Literal["scanpy"] = Field(default="scanpy", description="Cell typing workflow to run (scanpy only)")
-    output_key: str = Field(default="predicted_type", description="Key in adata.obs for results")
-    output_dir: Optional[str] = Field(default=None, description="Directory for cell typing outputs and updated AnnData")
 
-class SpatialNeighborhoodInput(BaseModel):
-    """Input schema for spatial neighborhood analysis."""
-    adata_id: str = Field(description="Data object handle")
-    coord_type: str = Field(default="generic", description="Coordinate type passed to squidpy (generic/grid).")
-    n_neighbors: Optional[int] = Field(default=6, gt=0, description="Number of nearest spatial neighbors to connect.")
-    radius: Optional[float] = Field(default=None, gt=0, description="Optional spatial radius for neighborhood graph.")
-    delaunay: bool = Field(default=True, description="Whether to compute Delaunay triangulation when applicable.")
-    set_diag: bool = Field(default=True, description="Whether to include self connections on diagonal.")
-    key_added: str = Field(default="spatial", description="Base key for storing spatial neighbor graph in AnnData.")
-
-class SpatialDomainInput(BaseModel):
-    """Input schema for spatial domain detection."""
-    adata_id: str = Field(description="Data object handle")
-    method: str = Field(default="leiden", description="Domain detection method: leiden/louvain/kmeans")
-    resolution: float = Field(default=1.0, gt=0, description="Resolution parameter when using graph-based methods.")
-    n_clusters: Optional[int] = Field(default=None, gt=1, description="Number of clusters when method=kmeans.")
-    coord_type: str = Field(default="generic", description="Coordinate type when constructing spatial neighbors.")
-    n_neighbors: Optional[int] = Field(default=6, gt=0, description="Number of spatial neighbors if building graph.")
-    radius: Optional[float] = Field(default=None, gt=0, description="Spatial radius used for neighbor graph when provided.")
-    delaunay: bool = Field(default=True, description="Whether to compute Delaunay triangulation when applicable.")
-    set_diag: bool = Field(default=True, description="Whether to include self connections on diagonal.")
-    neighbors_key: str = Field(default="spatial", description="Key for spatial neighbors to use when detecting domains.")
-    domain_key: Optional[str] = Field(default=None, description="Observation column name to store detected domains.")
-    use_rep: Optional[str] = Field(default=None, description="AnnData representation to use (e.g., X_pca).")
-    n_comps: Optional[int] = Field(default=None, gt=0, description="Number of components when reducing dimensionality for domain detection.")
-    random_state: Optional[int] = Field(default=None, description="Random seed passed to Squidpy for reproducibility.")
-    output_dir: Optional[str] = Field(default=None, description="Optional directory to persist generated artifacts.")
-    expression_weight: Optional[float] = Field(default=0.3, ge=0.0, le=1.0, description="Blend factor for expression-based neighbors (0=spatial only).")
-    expression_n_neighbors: Optional[int] = Field(default=None, gt=0, description="Neighbor count when constructing expression graph.")
-
-# Define updated tool classes
 class PreprocessPipelineTool(BioToolBase):
     name = "preprocess_pipeline"
     description = "Run QC filtering and embedding pipeline"
     input_schema = PreprocessPipelineInput
 
-class DEAnalysisTool(BioToolBase):
-    name = "de_analysis"
-    description = "Perform differential expression analysis"
-    input_schema = DEToolInput
 
-class MetadataInspectorTool(BioToolBase):
-    name = "metadata_inspector"
-    description = "Inspect metadata from single-cell datasets"
-    input_schema = MetadataInspectorInput
-
-class CellTypingTool(BioToolBase):
-    name = "cell_typing"
-    description = "Annotate cell types using marker genes"
-    input_schema = CellTypingInput
-
-    DEFAULT_MODEL_NAME = "gpt-4o-mini"
-
-    def __init__(
-        self,
-        llm: Optional[Runnable] = None,
-        model_name: Optional[str] = None,
-        llm_kwargs: Optional[Dict[str, Any]] = None,
-        **_: Any,
-    ) -> None:
-        super().__init__()
-        self._llm_kwargs = llm_kwargs or {}
-        if llm is not None:
-            self.llm = llm
-        else:
-            chosen_model = model_name or self.DEFAULT_MODEL_NAME
-            self.llm = ChatOpenAI(model=chosen_model, temperature=0, **self._llm_kwargs)
-
-class SpatialNeighborhoodTool(BioToolBase):
-    name = "spatial_neighborhood"
-    description = "Construct spatial neighbor graphs and summarize neighborhood metrics"
-    input_schema = SpatialNeighborhoodInput
-
-class SpatialDomainTool(BioToolBase):
-    name = "spatial_domain"
-    description = "Detect spatial domains using Squidpy spatial graph methods"
-    input_schema = SpatialDomainInput
-
-# Implementation of the tool methods
 def _run_preprocess_pipeline(self, params: Dict[str, Any]) -> Dict[str, Any]:
     """Combined QC filtering and clustering/embedding pipeline."""
     try:
@@ -511,8 +384,7 @@ def _run_preprocess_pipeline(self, params: Dict[str, Any]) -> Dict[str, Any]:
         except Exception:
             silhouette = 0.0
 
-        data_suffix = input_path.suffix or ".h5ad"
-        output_file = _build_output_path(input_path, self.name, None, data_suffix, output_dir=output_dir)
+        output_file = _persist_adata(adata, input_path, output_dir=output_dir)
         embedding_file = _build_output_path(input_path, self.name, "coords", ".csv", output_dir=output_dir)
         cluster_plot = _build_output_path(input_path, self.name, "clusters", ".json", output_dir=output_dir)
 
@@ -528,8 +400,6 @@ def _run_preprocess_pipeline(self, params: Dict[str, Any]) -> Dict[str, Any]:
                 },
                 handle,
             )
-
-        adata.write(output_file)
 
         qc_plots = {
             "gene_dist": _build_output_path(input_path, self.name, "gene_dist", ".pdf", output_dir=output_dir),
@@ -575,9 +445,10 @@ def _run_preprocess_pipeline(self, params: Dict[str, Any]) -> Dict[str, Any]:
             ax.scatter(
                 adata.obs["total_counts"],
                 adata.obs["n_genes_by_counts"],
-                s=12,
-                alpha=0.4,
+                s=2,
+                alpha=1.0,
                 color="#C44E52",
+                edgecolors="none",
             )
             ax.set_xlabel("Total counts")
             ax.set_ylabel("Genes per cell")
@@ -603,18 +474,36 @@ def _run_preprocess_pipeline(self, params: Dict[str, Any]) -> Dict[str, Any]:
                 ax.scatter(
                     coords[mask.values if hasattr(mask, "values") else mask, 0],
                     coords[mask.values if hasattr(mask, "values") else mask, 1],
-                    s=18,
+                    s=2,
                     color=colors[idx],
-                    alpha=0.75,
+                    alpha=1.0,
                     edgecolors="none",
                     label=str(label),
                 )
             ax.set_xlabel("Dim1")
             ax.set_ylabel("Dim2")
             ax.set_title(f"{method.upper()} embedding coloured by {color_by}")
-            if len(unique_labels) <= 12:
-                ax.legend(frameon=False, markerscale=1.5)
-            save_figure(fig, embedding_plot)
+            if unique_labels:
+                legend_columns = 1
+                if len(unique_labels) > 24:
+                    legend_columns = 3
+                elif len(unique_labels) > 12:
+                    legend_columns = 2
+                ax.legend(
+                    loc="center left",
+                    bbox_to_anchor=(1.02, 0.5),
+                    frameon=False,
+                    markerscale=1.5,
+                    fontsize=8,
+                    ncol=legend_columns,
+                )
+                right_margin = 0.78
+                if legend_columns == 2:
+                    right_margin = 0.72
+                elif legend_columns >= 3:
+                    right_margin = 0.66
+                fig.subplots_adjust(right=right_margin)
+            save_figure(fig, embedding_plot, tight_layout=False)
         else:
             fig, ax = plt.subplots(figsize=(6, 4))
             ax.axis("off")
@@ -684,6 +573,31 @@ def _run_preprocess_pipeline(self, params: Dict[str, Any]) -> Dict[str, Any]:
     except Exception as e:
         raise RuntimeError(f"Preprocess pipeline failed: {str(e)}")
 
+
+# ---------------------------------------------------------------------------
+# Differential Expression Tool
+# ---------------------------------------------------------------------------
+
+
+class DEToolInput(BaseModel):
+    """Input schema for DE analysis tool."""
+
+    adata_id: str = Field(description="Data object handle")
+    group_key: str = Field(description="Observation column to use for group comparisons")
+    log2fc_threshold: float = Field(description="Log2 fold change threshold")
+    fdr_threshold: float = Field(description="FDR threshold")
+    output_dir: Optional[str] = Field(
+        default=None,
+        description="Directory for differential expression outputs",
+    )
+
+
+class DEAnalysisTool(BioToolBase):
+    name = "de_analysis"
+    description = "Perform differential expression analysis"
+    input_schema = DEToolInput
+
+
 def _run_de_analysis(self, params: Dict[str, Any]) -> Dict[str, Any]:
     """Implementation of differential expression analysis."""
     try:
@@ -711,6 +625,7 @@ def _run_de_analysis(self, params: Dict[str, Any]) -> Dict[str, Any]:
             reference="rest",
             rankby_abs=True,
             method="t-test_overestim_var",
+            use_raw=False,
         )
 
         all_results: List[pd.DataFrame] = []
@@ -847,6 +762,215 @@ def _run_de_analysis(self, params: Dict[str, Any]) -> Dict[str, Any]:
     except Exception as e:
         raise RuntimeError(f"DE analysis failed: {str(e)}")
 
+# ---------------------------------------------------------------------------
+# Cell Typing Tool
+# ---------------------------------------------------------------------------
+
+
+class MarkerSet(BaseModel):
+    """Schema for marker gene set per cell type."""
+
+    positive: List[str] = Field(
+        description="Positive marker genes for this cell type (required by scanpy tl.score_genes)",
+    )
+    negative: List[str] = Field(
+        default_factory=list,
+        description="Optional negative marker genes (currently ignored by the scanpy workflow)",
+    )
+    rationale: str = Field(description="Explanation of why these markers are appropriate")
+
+
+class CellTypingInput(BaseModel):
+    """Input schema for cell typing tool."""
+
+    adata_id: str = Field(description="Data object handle")
+    marker_sets: Optional[Dict[str, MarkerSet]] = Field(
+        default=None,
+        description="Cell type marker sets; leave blank to auto-recommend",
+    )
+    tissue_type: Optional[str] = Field(
+        default=None,
+        description="Tissue type used for automatic marker recommendation",
+    )
+    expected_types: Optional[List[str]] = Field(
+        default=None,
+        description="Expected cell types (auto recommendation focus)",
+    )
+    question: Optional[str] = Field(
+        default=None,
+        description="Additional biological context for marker recommendation",
+    )
+    custom_markers: Optional[Dict[str, Dict[str, List[str]]]] = Field(
+        default=None,
+        description="User provided markers to merge into recommendations",
+    )
+    output_key: str = Field(
+        default="predicted_type",
+        description="Key in adata.obs for results",
+    )
+    output_dir: Optional[str] = Field(
+        default=None,
+        description="Directory for cell typing outputs and updated AnnData",
+    )
+
+
+class CellTypingTool(BioToolBase):
+    name = "cell_typing"
+    description = "Annotate cell types using marker genes"
+    input_schema = CellTypingInput
+
+    DEFAULT_MODEL_NAME = "gpt-4"
+
+    def __init__(
+        self,
+        llm: Optional[Runnable] = None,
+        model_name: Optional[str] = None,
+        llm_kwargs: Optional[Dict[str, Any]] = None,
+        **_: Any,
+    ) -> None:
+        super().__init__()
+        self._llm_kwargs = llm_kwargs or {}
+        if llm is not None:
+            self.llm = llm
+        else:
+            chosen_model = model_name or self.DEFAULT_MODEL_NAME
+            self.llm = ChatOpenAI(model=chosen_model, temperature=0, **self._llm_kwargs)
+
+    def recommend_marker_sets(
+        self,
+        tissue_type: Optional[str] = None,
+        expected_types: Optional[Sequence[str]] = None,
+        question: Optional[str] = None,
+        custom_markers: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        return _recommend_marker_sets(
+            self,
+            tissue_type=tissue_type,
+            expected_types=expected_types,
+            question=question,
+            custom_markers=custom_markers,
+        )
+
+    def select_marker_sets(
+        self,
+        params: Dict[str, Any],
+        user_io,
+        context: Dict[str, Any],
+    ) -> Tuple[Dict[str, Any], Optional[str], str, Dict[str, Any]]:
+        base_question = params.get("question") or context.get("metadata_summary")
+        guidance = context.get("marker_guidance")
+        if guidance:
+            base_question = f"{(base_question or '').strip()} {guidance}".strip()
+        recommendation_params: Dict[str, Any] = {
+            "tissue_type": params.get("tissue_type") or context.get("tissue_type"),
+            "expected_types": None,
+            "question": base_question,
+            "custom_markers": params.get("custom_markers"),
+        }
+
+        while True:
+            try:
+                recommendation = self.recommend_marker_sets(
+                    tissue_type=recommendation_params.get("tissue_type"),
+                    expected_types=recommendation_params.get("expected_types"),
+                    question=recommendation_params.get("question"),
+                    custom_markers=recommendation_params.get("custom_markers"),
+                )
+            except Exception as exc:  # noqa: BLE001
+                user_io.display(f"Marker recommendation failed: {exc}")
+                if not self._collect_additional_guidance(user_io, recommendation_params):
+                    raise RuntimeError("Marker recommendation aborted: no usable panels could be generated.") from exc
+                continue
+
+            marker_sets = recommendation.get("marker_sets", {})
+            summary_text = recommendation.get("summary_text")
+
+            if marker_sets:
+                self._display_marker_preview(user_io, marker_sets, summary_text)
+                if user_io.confirm("Use the recommended marker panels above?", default=True):
+                    params["marker_sets"] = marker_sets
+                    refined_params: Dict[str, Any] = {}
+                    if recommendation_params.get("question"):
+                        refined_params["question"] = recommendation_params["question"]
+                    return marker_sets, summary_text, "auto-recommended", refined_params
+
+                user_hint = user_io.prompt(
+                    "Explain how to refine these markers (leave blank to reuse previous hints):"
+                ).strip()
+                if user_hint:
+                    existing_question = recommendation_params.get("question", "") or ""
+                    combined_question = f"{existing_question} {user_hint}".strip()
+                    recommendation_params["question"] = combined_question
+                if self._collect_additional_guidance(user_io, recommendation_params):
+                    continue
+                raise RuntimeError("Marker recommendation cancelled by user.")
+            else:
+                user_io.display("Marker recommendation returned no marker panels.")
+                if self._collect_additional_guidance(user_io, recommendation_params):
+                    continue
+                raise RuntimeError("Marker recommendation failed: no marker sets produced.")
+
+    def _display_marker_preview(
+        self,
+        user_io,
+        marker_sets: Dict[str, Any],
+        summary: Optional[str] = None,
+    ) -> None:
+        if summary:
+            user_io.display(f"Marker recommendation summary: {summary}")
+        if not marker_sets:
+            user_io.display("No marker panels available for preview.")
+            return
+        preview_lines = ["Marker panel preview:"]
+        for idx, (cell_type, markers) in enumerate(marker_sets.items(), start=1):
+            positives: List[str] = []
+            negatives: List[str] = []
+            if isinstance(markers, dict):
+                positives = markers.get("positive") or markers.get("markers") or markers.get("genes") or []
+                negatives = markers.get("negative") or []
+                if isinstance(negatives, str):
+                    negatives = [negatives]
+                elif negatives is None:
+                    negatives = []
+                elif not isinstance(negatives, list):
+                    negatives = list(negatives)
+            elif isinstance(markers, (list, tuple)):
+                positives = list(markers)
+            preview_lines.append(f"  {idx}. {cell_type}:")
+            preview_lines.append("    + Positive markers:")
+            if positives:
+                for gene in positives:
+                    preview_lines.append(f"      - {gene}")
+            else:
+                preview_lines.append("      - <none>")
+            preview_lines.append("    - Negative markers:")
+            if negatives:
+                for gene in negatives:
+                    preview_lines.append(f"      - {gene}")
+            else:
+                preview_lines.append("      - <none>")
+        user_io.display("\n".join(preview_lines))
+
+    def _collect_additional_guidance(
+        self,
+        user_io,
+        recommendation_params: Dict[str, Any],
+    ) -> bool:
+        updated = False
+
+        extra_context = user_io.prompt(
+            "Add additional biological guidance for the next recommendation (leave blank to keep current):"
+        ).strip()
+        if extra_context:
+            existing_question = recommendation_params.get("question", "") or ""
+            combined_question = f"{existing_question} {extra_context}".strip()
+            recommendation_params["question"] = combined_question
+            user_io.display("Retrying marker recommendation with updated guidance.")
+            return True
+
+        return user_io.confirm("Retry marker recommendation with the existing instructions?", default=False)
+
+
 def _recommend_marker_sets(
     self,
     *,
@@ -857,22 +981,30 @@ def _recommend_marker_sets(
 ) -> Dict[str, Any]:
     """Generate marker sets via LLM to support automatic cell typing."""
     try:
-        resolved_tissue = tissue_type.strip() if isinstance(tissue_type, str) else None
+        resolved_tissue = tissue_type.strip() if isinstance(tissue_type, str) else ""
         if not resolved_tissue:
             resolved_tissue = "unspecified tissue context"
 
-        expected_list = list(expected_types) if expected_types else []
+        explicit_expected = list(expected_types) if isinstance(expected_types, (list, tuple)) else []
+
+        fallback_types = []
+        lowered_tissue = resolved_tissue.lower()
+        for key, values in TISSUE_SPECIFIC_FALLBACKS.items():
+            if key in lowered_tissue:
+                fallback_types = list(values)
+                break
+        if not fallback_types:
+            fallback_types = list(DEFAULT_FALLBACK_CELL_TYPES)
+        if "CD4+ T cells" not in fallback_types:
+            fallback_types.append("CD4+ T cells")
+        if "CD8+ T cells" not in fallback_types:
+            fallback_types.append("CD8+ T cells")
+
         resolved_question = question or (
-            "Identify canonical marker genes for the requested cell types."
-            if expected_list
-            else "Suggest canonical marker genes for major cell types in this tissue."
+            "Suggest canonical marker genes for all major immune, stromal, epithelial, and malignant populations expected in this tissue, including CD4 and CD8 T cell subsets."
         )
 
-        target_cell_types = (
-            "\n".join(f"- {cell_type}" for cell_type in expected_list)
-            if expected_list
-            else "Not specified"
-        )
+        target_cell_types = "\n".join(f"- {cell_type}" for cell_type in fallback_types)
 
         base_prompt = LLM_PROMPTS["marker_recommendation"].format(
             tissue_type=resolved_tissue,
@@ -889,8 +1021,8 @@ def _recommend_marker_sets(
         ]
 
         marker_sets: Dict[str, Dict[str, Any]] = {}
-        fallback_used = False
         last_error: Optional[str] = None
+        missing_expected: List[str] = []
 
         for attempt_idx, attempt_prompt in enumerate(prompt_variants, start=1):
             messages = [
@@ -929,26 +1061,31 @@ def _recommend_marker_sets(
                 )
                 continue
 
-            if expected_list:
+            missing_expected = []
+            if explicit_expected:
                 filtered_sets: Dict[str, Dict[str, Any]] = {}
-                missing_types: List[str] = []
-                for cell_type in expected_list:
+                for cell_type in explicit_expected:
                     if cell_type in candidate_sets:
                         filtered_sets[cell_type] = candidate_sets[cell_type]
                     else:
-                        missing_types.append(cell_type)
+                        missing_expected.append(cell_type)
 
-                if missing_types:
-                    fallback_missing = _fallback_marker_sets(missing_types)
-                    if fallback_missing:
-                        fallback_used = True
-                    filtered_sets.update(fallback_missing)
+                if missing_expected:
+                    last_error = (
+                        f"Missing markers for requested cell types: {', '.join(missing_expected)}"
+                    )
+                    logger.warning(
+                        "Marker recommendation attempt %d missing requested cell types: %s",
+                        attempt_idx,
+                        ", ".join(missing_expected),
+                    )
 
-                candidate_sets = filtered_sets or candidate_sets
+                candidate_sets = filtered_sets
 
             if candidate_sets:
                 marker_sets = candidate_sets
-                break
+                if not missing_expected:
+                    break
 
         user_supplied = custom_markers or {}
         if user_supplied:
@@ -970,35 +1107,25 @@ def _recommend_marker_sets(
                 else:
                     marker_sets[cell_type] = markers
 
-        if expected_list:
-            missing_after_merge = [cell_type for cell_type in expected_list if cell_type not in marker_sets]
-            if missing_after_merge:
-                supplemental = _fallback_marker_sets(missing_after_merge)
-                if supplemental:
-                    fallback_used = True
-                marker_sets.update(supplemental)
-
-        if not marker_sets:
-            marker_sets = _fallback_marker_sets(expected_list)
-            if marker_sets:
-                fallback_used = True
-                logger.warning(
-                    "LLM did not yield usable marker sets after %d attempts; using curated fallback markers.",
-                    len(prompt_variants),
-                )
-            else:
-                detail = f" Last error: {last_error}" if last_error else ""
-                raise RuntimeError(
-                    "LLM did not return any marker sets for the requested configuration." + detail
-                )
-
-            marker_sets = _normalise_marker_panels(marker_sets)
-
         marker_sets = _normalise_marker_panels(marker_sets)
+
+        if explicit_expected:
+            missing_after_merge = [cell_type for cell_type in explicit_expected if cell_type not in marker_sets]
+            if missing_after_merge:
+                detail = (
+                    " Missing marker panels for requested cell types: "
+                    + ", ".join(missing_after_merge)
+                )
+                if last_error:
+                    detail += f". Last error: {last_error}"
+                raise RuntimeError(
+                    "LLM did not return marker sets for all requested cell types." + detail
+                )
+
         if not marker_sets:
             detail = f" Last error: {last_error}" if last_error else ""
             raise RuntimeError(
-                "Marker recommendation failed to produce positive marker panels after normalisation." + detail
+                "LLM did not return any marker sets for the requested configuration." + detail
             )
 
         cell_types = list(marker_sets.keys())
@@ -1007,9 +1134,6 @@ def _recommend_marker_sets(
             f"Recommended marker panels for {len(cell_types)} cell types"
             + (f": {highlighted}" if highlighted else "")
         )
-
-        if fallback_used:
-            summary_text += " (curated fallback applied)"
 
         return {
             "marker_sets": marker_sets,
@@ -1059,6 +1183,7 @@ def _normalise_marker_panels(raw_sets: Optional[Dict[str, Any]]) -> Dict[str, Di
             continue
 
         positive: List[str] = []
+        negative: List[str] = []
         rationale: str = ""
 
         if isinstance(markers, dict):
@@ -1067,6 +1192,11 @@ def _normalise_marker_panels(raw_sets: Optional[Dict[str, Any]]) -> Dict[str, Di
                 candidate = [candidate]
             if isinstance(candidate, list):
                 positive = [str(gene).strip() for gene in candidate if str(gene).strip()]
+            neg_candidate = markers.get("negative") or markers.get("neg") or markers.get("exclude")
+            if isinstance(neg_candidate, str):
+                neg_candidate = [neg_candidate]
+            if isinstance(neg_candidate, list):
+                negative = [str(gene).strip() for gene in neg_candidate if str(gene).strip()]
             rationale = str(markers.get("rationale", "")).strip()
         elif isinstance(markers, (list, tuple)):
             positive = [str(gene).strip() for gene in markers if str(gene).strip()]
@@ -1074,43 +1204,33 @@ def _normalise_marker_panels(raw_sets: Optional[Dict[str, Any]]) -> Dict[str, Di
             positive = [gene.strip() for gene in markers.split(",") if gene.strip()]
 
         positive = list(dict.fromkeys(positive))
+        negative = [gene for gene in dict.fromkeys(negative) if gene and gene not in positive]
         if not positive:
             continue
 
         normalised[cell_type] = {
             "positive": positive,
+            "negative": negative,
             "rationale": rationale or "LLM-suggested marker panel.",
         }
 
     return normalised
+# ---------------------------------------------------------------------------
+# Metadata Inspector Tool
+# ---------------------------------------------------------------------------
 
 
-def _fallback_marker_sets(target_cell_types: Optional[Sequence[str]] = None) -> Dict[str, Dict[str, Any]]:
-    """Return curated marker sets for the requested cell types as a deterministic fallback."""
+class MetadataInspectorInput(BaseModel):
+    """Input schema for metadata inspection tool."""
 
-    selected_types: Dict[str, Dict[str, Any]] = {}
-    requested = list(target_cell_types) if target_cell_types else []
+    file_path: str = Field(description="Path to the data file to inspect")
 
-    if requested:
-        for cell_type in requested:
-            if cell_type in CURATED_MARKER_LIBRARY:
-                selected_types[cell_type] = CURATED_MARKER_LIBRARY[cell_type]
-        if not selected_types:
-            return {}
-    else:
-        selected_types = dict(CURATED_MARKER_LIBRARY)
 
-    fallback_sets: Dict[str, Dict[str, Any]] = {}
-    for cell_type, markers in selected_types.items():
-        positive = list(dict.fromkeys(markers.get("positive", [])))
-        if not positive:
-            continue
-        fallback_sets[cell_type] = {
-            "positive": positive,
-            "rationale": markers.get("rationale", "Curated fallback marker panel."),
-        }
+class MetadataInspectorTool(BioToolBase):
+    name = "metadata_inspector"
+    description = "Inspect metadata from single-cell datasets"
+    input_schema = MetadataInspectorInput
 
-    return fallback_sets
 
 def _run_metadata_inspector(self, params: Dict[str, Any]) -> Dict[str, Any]:
     """Implementation of basic metadata inspection."""
@@ -1183,7 +1303,7 @@ def _run_cell_typing(self, params: Dict[str, Any]) -> Dict[str, Any]:
     Each marker panel must provide a non-empty ``positive`` list compatible with Scanpy
     ``tl.score_genes``. The workflow computes a signature score per cell type using positive markers
     only and assigns the label corresponding to the maximum score for every cell. Marker panels come
-    from the LLM recommender, curated fallbacks, or user overlays and are filtered to the genes present
+    from the LLM recommender or user overlays and are filtered to the genes present
     in the dataset before scoring.
     """
     try:
@@ -1242,6 +1362,15 @@ def _run_cell_typing(self, params: Dict[str, Any]) -> Dict[str, Any]:
                         )
                     )
                     marker_sets[cell_type]["positive"] = merged_pos
+                    merged_neg = list(
+                        dict.fromkeys(
+                            [
+                                *marker_sets[cell_type].get("negative", []),
+                                *markers.get("negative", []),
+                            ]
+                        )
+                    )
+                    marker_sets[cell_type]["negative"] = merged_neg
                     rationale = marker_sets[cell_type].get("rationale", "").strip()
                     addon = markers.get("rationale", "").strip()
                     if addon and addon not in rationale:
@@ -1258,75 +1387,96 @@ def _run_cell_typing(self, params: Dict[str, Any]) -> Dict[str, Any]:
         predicted_types = []
         confidence_scores = []
 
-        if params["method"] == "scanpy":
-            marker_sets = _normalise_marker_panels(marker_sets)
-            var_name_set = set(map(str, adata.var_names))
-            filtered_marker_sets: Dict[str, Dict[str, List[str]]] = {}
+        marker_sets = _normalise_marker_panels(marker_sets)
+        var_name_set = set(map(str, adata.var_names))
+        filtered_marker_sets: Dict[str, Dict[str, List[str]]] = {}
 
-            for cell_type, markers in marker_sets.items():
-                pos_unique = [gene for gene in dict.fromkeys(markers.get("positive", [])) if gene]
-                filtered_pos = [gene for gene in pos_unique if gene in var_name_set]
+        for cell_type, markers in marker_sets.items():
+            pos_unique = [gene for gene in dict.fromkeys(markers.get("positive", [])) if gene]
+            neg_unique = [gene for gene in dict.fromkeys(markers.get("negative", [])) if gene]
 
-                dropped_genes = sorted(set(pos_unique) - set(filtered_pos))
-                if dropped_genes:
-                    logger.warning(
-                        "Dropping %d marker genes for %s that are absent from the dataset: %s",
-                        len(dropped_genes),
-                        cell_type,
-                        ", ".join(dropped_genes[:8]) + ("..." if len(dropped_genes) > 8 else ""),
-                    )
+            filtered_pos = [gene for gene in pos_unique if gene in var_name_set]
+            filtered_neg = [gene for gene in neg_unique if gene in var_name_set and gene not in filtered_pos]
 
-                if not filtered_pos:
-                    logger.warning(
-                        "Skipping cell type %s because no positive markers are present after filtering.",
-                        cell_type,
-                    )
-                    continue
-
-                filtered_marker_sets[cell_type] = {
-                    "positive": filtered_pos,
-                    "rationale": markers.get("rationale", ""),
-                }
-
-            if not filtered_marker_sets:
-                raise RuntimeError("No valid marker genes overlap with the dataset; cell typing cannot proceed.")
-
-            marker_sets = filtered_marker_sets
-
-            score_cols: List[str] = []
-            for cell_type, markers in marker_sets.items():
-                logger.info(
-                    "Using %d positive markers for %s: %s",
-                    len(markers.get("positive", [])),
+            dropped_pos = sorted(set(pos_unique) - set(filtered_pos))
+            if dropped_pos:
+                logger.warning(
+                    "Dropping %d positive marker genes for %s that are absent from the dataset: %s",
+                    len(dropped_pos),
                     cell_type,
-                    ", ".join(markers.get("positive", [])) or "<none>",
+                    ", ".join(dropped_pos[:8]) + ("..." if len(dropped_pos) > 8 else ""),
                 )
 
-                score_name = f"score_{cell_type}"
+            dropped_neg = sorted(set(neg_unique) - set(filtered_neg))
+            if dropped_neg:
+                logger.warning(
+                    "Dropping %d negative marker genes for %s that are absent from the dataset: %s",
+                    len(dropped_neg),
+                    cell_type,
+                    ", ".join(dropped_neg[:8]) + ("..." if len(dropped_neg) > 8 else ""),
+                )
+
+            if not filtered_pos:
+                logger.warning(
+                    "Skipping cell type %s because no positive markers are present after filtering.",
+                    cell_type,
+                )
+                continue
+
+            filtered_marker_sets[cell_type] = {
+                "positive": filtered_pos,
+                "negative": filtered_neg,
+                "rationale": markers.get("rationale", ""),
+            }
+
+        if not filtered_marker_sets:
+            raise RuntimeError("No valid marker genes overlap with the dataset; cell typing cannot proceed.")
+
+        marker_sets = filtered_marker_sets
+
+        score_cols: List[str] = []
+        for cell_type, markers in marker_sets.items():
+            pos_markers = markers.get("positive", [])
+            neg_markers = markers.get("negative", [])
+            logger.info(
+                "Using %d positive and %d negative markers for %s.",
+                len(pos_markers),
+                len(neg_markers),
+                cell_type,
+            )
+
+            score_name = f"score_{cell_type}"
+            sc.tl.score_genes(
+                adata,
+                gene_list=pos_markers,
+                score_name=score_name,
+                use_raw=False,
+            )
+            if neg_markers:
+                neg_score_name = f"score_{cell_type}_neg"
                 sc.tl.score_genes(
                     adata,
-                    gene_list=markers["positive"],
-                    score_name=score_name,
+                    gene_list=neg_markers,
+                    score_name=neg_score_name,
                     use_raw=False,
                 )
-                score_cols.append(score_name)
+                adata.obs[score_name] = adata.obs[score_name] - adata.obs[neg_score_name]
+                del adata.obs[neg_score_name]
+            score_cols.append(score_name)
 
-            scores = adata.obs[score_cols].values
-            max_indices = np.argmax(scores, axis=1)
-            max_scores = np.take_along_axis(scores, max_indices[:, None], axis=1).ravel()
-            max_types = np.array(list(marker_sets.keys()))[max_indices]
+        scores = adata.obs[score_cols].values
+        max_indices = np.argmax(scores, axis=1)
+        max_scores = np.take_along_axis(scores, max_indices[:, None], axis=1).ravel()
+        max_types = np.array(list(marker_sets.keys()))[max_indices]
 
-            score_min = float(max_scores.min())
-            score_max = float(max_scores.max())
-            if score_max > score_min:
-                confidence_scores = (max_scores - score_min) / (score_max - score_min)
-            else:
-                confidence_scores = np.ones_like(max_scores)
-
-            predicted_types = max_types
-
+        score_min = float(max_scores.min())
+        score_max = float(max_scores.max())
+        if score_max > score_min:
+            confidence_scores = (max_scores - score_min) / (score_max - score_min)
         else:
-            raise ValueError(f"Unsupported method: {params['method']}")
+            confidence_scores = np.ones_like(max_scores)
+
+        predicted_types = max_types
         
         # Create visualization artifacts based on existing embeddings
         umap_plot_file = _build_output_path(input_path, self.name, "umap", ".png", output_dir=output_dir)
@@ -1353,20 +1503,36 @@ def _run_cell_typing(self, params: Dict[str, Any]) -> Dict[str, Any]:
             ax.scatter(
                 umap_coords[mask, 0],
                 umap_coords[mask, 1],
-                s=25,
+                s=2,
                 label=str(cell_type),
-                alpha=0.8,
+                alpha=1.0,
                 color=colors[idx],
                 edgecolors="none",
             )
         ax.set_xlabel("Dim1")
         ax.set_ylabel("Dim2")
         ax.set_title("Cell type embedding")
-        if len(unique_types) <= 12:
-            ax.legend(loc="best", frameon=False)
-        fig.tight_layout()
-        fig.savefig(umap_plot_file, dpi=150)
-        plt.close(fig)
+        if len(unique_types) > 0:
+            legend_columns = 1
+            if len(unique_types) > 24:
+                legend_columns = 3
+            elif len(unique_types) > 12:
+                legend_columns = 2
+            ax.legend(
+                loc="center left",
+                bbox_to_anchor=(1.02, 0.5),
+                frameon=False,
+                markerscale=1.5,
+                fontsize=8,
+                ncol=legend_columns,
+            )
+            right_margin = 0.78
+            if legend_columns == 2:
+                right_margin = 0.72
+            elif legend_columns >= 3:
+                right_margin = 0.66
+            fig.subplots_adjust(right=right_margin)
+        save_figure(fig, umap_plot_file, tight_layout=False)
 
         counts = pd.Series(predicted_types).value_counts().sort_index()
         fig, ax = plt.subplots(figsize=(6, 4))
@@ -1380,10 +1546,7 @@ def _run_cell_typing(self, params: Dict[str, Any]) -> Dict[str, Any]:
 
         # Save results
         adata.obs[params["output_key"]] = predicted_types
-        data_suffix = input_path.suffix or ".h5ad"
-        output_file = _build_output_path(input_path, self.name, None, data_suffix, output_dir=output_dir)
-        
-        adata.write(output_file)
+        output_file = _persist_adata(adata, input_path, output_dir=output_dir)
 
         total_cells = len(predicted_types)
         unique_counts = counts.sort_values(ascending=False)
@@ -1417,6 +1580,49 @@ def _run_cell_typing(self, params: Dict[str, Any]) -> Dict[str, Any]:
         
     except Exception as e:
         raise RuntimeError(f"Cell typing failed: {str(e)}")
+
+
+# ---------------------------------------------------------------------------
+# Spatial Neighborhood Tool
+# ---------------------------------------------------------------------------
+
+
+class SpatialNeighborhoodInput(BaseModel):
+    """Input schema for spatial neighborhood analysis."""
+
+    adata_id: str = Field(description="Data object handle")
+    coord_type: str = Field(
+        default="generic",
+        description="Coordinate type passed to squidpy (generic/grid).",
+    )
+    n_neighbors: Optional[int] = Field(
+        default=6,
+        gt=0,
+        description="Number of nearest spatial neighbors to connect.",
+    )
+    radius: Optional[float] = Field(
+        default=None,
+        gt=0,
+        description="Optional spatial radius for neighborhood graph.",
+    )
+    delaunay: bool = Field(
+        default=True,
+        description="Whether to compute Delaunay triangulation when applicable.",
+    )
+    set_diag: bool = Field(
+        default=True,
+        description="Whether to include self connections on diagonal.",
+    )
+    key_added: str = Field(
+        default="spatial",
+        description="Base key for storing spatial neighbor graph in AnnData.",
+    )
+
+
+class SpatialNeighborhoodTool(BioToolBase):
+    name = "spatial_neighborhood"
+    description = "Construct spatial neighbor graphs and summarize neighborhood metrics"
+    input_schema = SpatialNeighborhoodInput
 
 
 def _run_spatial_neighborhood(self, params: Dict[str, Any]) -> Dict[str, Any]:
@@ -1525,6 +1731,95 @@ def _run_spatial_neighborhood(self, params: Dict[str, Any]) -> Dict[str, Any]:
 
     except Exception as e:
         raise RuntimeError(f"Spatial neighborhood analysis failed: {str(e)}")
+
+
+# ---------------------------------------------------------------------------
+# Spatial Domain Tool
+# ---------------------------------------------------------------------------
+
+
+class SpatialDomainInput(BaseModel):
+    """Input schema for spatial domain detection."""
+
+    adata_id: str = Field(description="Data object handle")
+    method: str = Field(
+        default="leiden",
+        description="Domain detection method: leiden/louvain/kmeans",
+    )
+    resolution: float = Field(
+        default=1.0,
+        gt=0,
+        description="Resolution parameter when using graph-based methods.",
+    )
+    n_clusters: Optional[int] = Field(
+        default=None,
+        gt=1,
+        description="Number of clusters when method=kmeans.",
+    )
+    coord_type: str = Field(
+        default="generic",
+        description="Coordinate type when constructing spatial neighbors.",
+    )
+    n_neighbors: Optional[int] = Field(
+        default=6,
+        gt=0,
+        description="Number of spatial neighbors if building graph.",
+    )
+    radius: Optional[float] = Field(
+        default=None,
+        gt=0,
+        description="Spatial radius used for neighbor graph when provided.",
+    )
+    delaunay: bool = Field(
+        default=True,
+        description="Whether to compute Delaunay triangulation when applicable.",
+    )
+    set_diag: bool = Field(
+        default=True,
+        description="Whether to include self connections on diagonal.",
+    )
+    neighbors_key: str = Field(
+        default="spatial",
+        description="Key for spatial neighbors to use when detecting domains.",
+    )
+    domain_key: Optional[str] = Field(
+        default=None,
+        description="Observation column name to store detected domains.",
+    )
+    use_rep: Optional[str] = Field(
+        default=None,
+        description="AnnData representation to use (e.g., X_pca).",
+    )
+    n_comps: Optional[int] = Field(
+        default=None,
+        gt=0,
+        description="Number of components when reducing dimensionality for domain detection.",
+    )
+    random_state: Optional[int] = Field(
+        default=None,
+        description="Random seed passed to Squidpy for reproducibility.",
+    )
+    output_dir: Optional[str] = Field(
+        default=None,
+        description="Optional directory to persist generated artifacts.",
+    )
+    expression_weight: Optional[float] = Field(
+        default=0.3,
+        ge=0.0,
+        le=1.0,
+        description="Blend factor for expression-based neighbors (0=spatial only).",
+    )
+    expression_n_neighbors: Optional[int] = Field(
+        default=None,
+        gt=0,
+        description="Neighbor count when constructing expression graph.",
+    )
+
+
+class SpatialDomainTool(BioToolBase):
+    name = "spatial_domain"
+    description = "Detect spatial domains using Squidpy spatial graph methods"
+    input_schema = SpatialDomainInput
 
 
 def _run_spatial_domain(self, params: Dict[str, Any]) -> Dict[str, Any]:
@@ -1741,15 +2036,7 @@ def _run_spatial_domain(self, params: Dict[str, Any]) -> Dict[str, Any]:
         )
         adata.obs[[domain_key]].to_csv(domain_table, index=True)
 
-        data_suffix = input_path.suffix or ".h5ad"
-        output_file = _build_output_path(
-            input_path,
-            self.name,
-            None,
-            data_suffix,
-            output_dir=output_dir,
-        )
-        adata.write(output_file)
+        output_file = _persist_adata(adata, input_path, output_dir=output_dir)
 
         total_cells = adata.n_obs
         top_domains = domain_counts_by_size.head(3)

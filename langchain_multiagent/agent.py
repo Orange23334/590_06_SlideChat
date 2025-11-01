@@ -16,6 +16,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Type
+import re
+
+from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_openai import ChatOpenAI
 
 from .planner import LLMPlanBuilder, ParameterPrompt, PlanBuilder, PlanStep
 from .prompts import (
@@ -23,6 +27,8 @@ from .prompts import (
     ERROR_MESSAGES,
     INFO_MESSAGES,
     INPUT_PROMPTS,
+    LLM_PROMPTS,
+    LLM_SYSTEM_MESSAGES,
     TEMPLATE_ERROR_MESSAGES,
 )
 from .report_utils import (
@@ -178,72 +184,40 @@ def _string_to_type(value: str, target_type: Type) -> Any:
     raise TypeError(f"Unsupported parameter type: {target_type}")
 
 
-def _collect_visual_paths(obj: Any, accumulator: Optional[set] = None) -> List[str]:
-    if accumulator is None:
-        accumulator = set()
-    if isinstance(obj, dict):
-        for value in obj.values():
-            _collect_visual_paths(value, accumulator)
-    elif isinstance(obj, (list, tuple, set)):
-        for value in obj:
-            _collect_visual_paths(value, accumulator)
-    elif isinstance(obj, str):
-        suffix = Path(obj).suffix.lower()
-        if suffix in {".png", ".jpg", ".jpeg", ".pdf"} and Path(obj).exists():
-            accumulator.add(obj)
-    return sorted(accumulator)
+def _has_meaningful_value(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (list, tuple, set, dict)):
+        return bool(value)
+    return True
 
 
-def _create_placeholder_pdf(output_path: Path, message: str) -> None:
-    image = Image.new("RGB", (595, 842), color="white")  # A4 portrait roughly
-    draw = ImageDraw.Draw(image)
-    font = ImageFont.load_default()
-    wrapped = textwrap.fill(message, width=40)
-    draw.multiline_text((40, 200), wrapped, fill="black", font=font, spacing=4)
-    image.save(output_path, format="PDF")
+TISSUE_KEYWORDS: Dict[str, Sequence[str]] = {
+    "lung": ("lung", "pulmonary", "nsclc", "non-small cell lung", "respiratory"),
+    "blood": ("blood", "pbmc", "hematopoietic", "leukemia"),
+    "brain": ("brain", "cortex", "neural", "glioma"),
+    "liver": ("liver", "hepatic", "hepatocellular"),
+    "kidney": ("kidney", "renal"),
+    "skin": ("skin", "dermal", "melanoma"),
+    "breast": ("breast", "mammary"),
+}
 
 
-def _combine_visuals_into_pdf(visual_paths: Sequence[str], output_path: Path) -> None:
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    writer = PdfWriter()
-    temp_files: List[Path] = []
+def _extract_dataset_path(text: str) -> Optional[str]:
+    pattern = r"(/[\w./\-~]+?\.(?:h5ad|h5|loom|csv|xlsx))"
+    matches = re.findall(pattern, text, flags=re.IGNORECASE)
+    return matches[-1] if matches else None
 
-    try:
-        for visual in visual_paths:
-            path = Path(visual)
-            suffix = path.suffix.lower()
-            if suffix == ".pdf":
-                try:
-                    reader = PdfReader(str(path))
-                    for page in reader.pages:
-                        writer.add_page(page)
-                except Exception as pdf_err:
-                    logger.warning("Failed to merge PDF %s: %s", path, pdf_err)
-            elif suffix in {".png", ".jpg", ".jpeg"}:
-                try:
-                    img = Image.open(path)
-                    if img.mode in {"RGBA", "LA"}:
-                        img = img.convert("RGB")
-                    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
-                        temp_path = Path(tmp.name)
-                    img.save(temp_path, format="PDF")
-                    temp_files.append(temp_path)
-                    reader = PdfReader(str(temp_path))
-                    for page in reader.pages:
-                        writer.add_page(page)
-                except Exception as img_err:
-                    logger.warning("Failed to process image %s: %s", path, img_err)
-            else:
-                logger.debug("Ignoring unsupported visual file: %s", path)
 
-        if writer.get_num_pages() == 0:
-            _create_placeholder_pdf(output_path, "No visualisations were generated during this analysis.")
-        else:
-            with output_path.open("wb") as handle:
-                writer.write(handle)
-    finally:
-        for temp_path in temp_files:
-            temp_path.unlink(missing_ok=True)
+def _extract_tissue_type(text: str) -> Optional[str]:
+    lowered = text.lower()
+    for tissue, keywords in TISSUE_KEYWORDS.items():
+        for keyword in keywords:
+            if keyword in lowered:
+                return tissue
+    return None
 
 
 def resolve_dataset_path(initial: Optional[str], user_io: UserIO) -> str:
@@ -302,7 +276,10 @@ class BioAnalysisAgent:
         self._apply_plan_builder_credentials(self.plan_builder)
         self._logs: List[ExecutionLogEntry] = []
         self._context: Dict[str, Any] = {}
-        self._visuals: List[str] = []
+        self._figures: List[str] = []
+        self._initial_command: str = ""
+        self._marker_context_llm: Optional[ChatOpenAI] = None
+        self._marker_context_model = "gpt-4"
 
     # ------------------------------------------------------------------
     # Public API
@@ -310,11 +287,9 @@ class BioAnalysisAgent:
 
     def run(self, command: str) -> AnalysisResult:
         self.user_io.display(f"Received command: {command}")
-        self._sync_builder_context()
-        plan = self._obtain_confirmed_plan(command)
-
+        self._initial_command = command
         self._logs.clear()
-    self._figures: List[str] = []
+        self._figures = []
         self._context.clear()
         initial_context = self.plan_builder.get_context()
         if initial_context:
@@ -322,47 +297,31 @@ class BioAnalysisAgent:
             if "adata_path" in self._context and "adata_id" not in self._context:
                 self._context["adata_id"] = self._context["adata_path"]
 
-        for step in plan:
-            params = self._gather_step_parameters(step)
-            if not self.user_io.confirm(
-                CONFIRM_MESSAGES["about_to_run"].format(step_title=step.title), default=True
-            ):
-                self.user_io.display(f"Skipping step: {step.title}")
-                self._logs.append(
-                    ExecutionLogEntry(
-                        step_id=step.identifier,
-                        step_title=step.title,
-                        status="skipped",
-                        parameters=params,
-                        summary=None,
-                        artifacts=[],
-                    )
-                )
-                continue
+        self._sync_builder_context()
 
-            result, status, error = self._execute_step(step, params)
-            figures = collect_figure_paths(result)
-            self._figures.extend(figures)
-            summary = result.get("summary_text") if isinstance(result, dict) else None
+        skip_identifiers: set[str] = set()
+        aborted = False
 
-            self._logs.append(
-                ExecutionLogEntry(
-                    step_id=step.identifier,
-                    step_title=step.title,
-                    status=status,
-                    parameters=params,
-                    summary=summary,
-                    figures=figures,
-                    error=error,
-                )
-            )
+        metadata_step: Optional[PlanStep] = None
+        if hasattr(self.plan_builder, "get_step_by_id"):
+            metadata_step = self.plan_builder.get_step_by_id("metadata")  # type: ignore[attr-defined]
 
-            if status != "success":
-                if not self.user_io.confirm(CONFIRM_MESSAGES["failure_continue"], default=False):
+        if metadata_step is not None:
+            _status, aborted_step = self._execute_step_with_retry(metadata_step)
+            skip_identifiers.add(metadata_step.identifier)
+            if aborted_step:
+                aborted = True
+
+        plan: List[PlanStep] = []
+        if not aborted:
+            plan = self._obtain_confirmed_plan(command, skip_identifiers=skip_identifiers)
+
+        if not aborted:
+            for step in plan:
+                _status, aborted_step = self._execute_step_with_retry(step)
+                if aborted_step:
+                    aborted = True
                     break
-            else:
-                self._update_context_after_success(step, params, result)
-                self._sync_builder_context()
 
         output_root = self._determine_output_root()
         output_root.mkdir(parents=True, exist_ok=True)
@@ -371,28 +330,101 @@ class BioAnalysisAgent:
         pdf_path = output_root / "analysis_figures.pdf"
         log_path = output_root / "analysis_log.json"
 
-    render_text_report(command, plan, self._logs, report_path, figures=self._figures)
-    serialise_logs(self._logs, log_path)
-    unique_figures = sorted(dict.fromkeys(self._figures))
-    figures_to_pdf(unique_figures, pdf_path)
+        full_plan: List[PlanStep] = []
+        if metadata_step is not None:
+            full_plan.append(metadata_step)
+        full_plan.extend(plan)
+
+        render_text_report(command, full_plan, self._logs, report_path, figures=self._figures)
+        serialise_logs(self._logs, log_path)
+        unique_figures = list(dict.fromkeys(self._figures))
+        figures_to_pdf(unique_figures, pdf_path)
 
         return AnalysisResult(
             report_path=report_path,
             pdf_path=pdf_path,
             log_path=log_path,
-            plan=plan,
+            plan=full_plan,
             logs=list(self._logs),
         )
 
-    # ------------------------------------------------------------------
-    # Internal helpers
-    # ------------------------------------------------------------------
+    def _update_context_after_success(
+        self,
+        step: PlanStep,
+        params: Dict[str, Any],
+        result: Dict[str, Any],
+    ) -> None:
+        new_data_path: Optional[str] = None
+        if isinstance(result, dict):
+            output_path = result.get("output_data")
+            if isinstance(output_path, (str, Path)):
+                new_data_path = str(output_path)
 
-    def _obtain_confirmed_plan(self, command: str) -> List[PlanStep]:
+        if step.identifier == "metadata":
+            source_path = params.get("file_path") or params.get("adata_id")
+            if isinstance(source_path, (str, Path)):
+                source_path_str = str(source_path).strip()
+                if source_path_str:
+                    self._context["adata_id"] = source_path_str
+                    self._context["adata_path"] = source_path_str
+
+            metadata = result.get("results", {}) if isinstance(result, dict) else {}
+            if isinstance(metadata, dict):
+                data_scale = metadata.get("data_scale", {})
+                if isinstance(data_scale, dict):
+                    if "n_cells" in data_scale:
+                        self._context["n_cells"] = data_scale["n_cells"]
+                    if "n_genes" in data_scale:
+                        self._context["n_genes"] = data_scale["n_genes"]
+                obs_cols = metadata.get("observation_columns")
+                if isinstance(obs_cols, list):
+                    self._context["metadata_columns"] = obs_cols
+                var_cols = metadata.get("variable_columns")
+                if isinstance(var_cols, list):
+                    self._context["variable_columns"] = var_cols
+                layers = metadata.get("layers")
+                if isinstance(layers, list):
+                    self._context["available_layers"] = layers
+            summary_text = result.get("summary_text") if isinstance(result, dict) else None
+            if summary_text:
+                existing_summary = self._context.get("metadata_summary")
+                combined_summary = (
+                    f"{existing_summary}\n{summary_text}" if existing_summary else summary_text
+                )
+                self._context["metadata_summary"] = combined_summary
+        elif step.identifier == "cell_typing":
+            if result.get("marker_sets"):
+                self._context["marker_sets"] = result["marker_sets"]
+            elif params.get("marker_sets"):
+                self._context["marker_sets"] = params["marker_sets"]
+            if params.get("tissue_type"):
+                self._context["tissue_type"] = params["tissue_type"]
+            if params.get("question"):
+                self._context["metadata_summary"] = params["question"]
+        else:
+            if not new_data_path and params.get("adata_id"):
+                adata_path = params["adata_id"]
+                if isinstance(adata_path, (str, Path)):
+                    candidate = str(adata_path).strip()
+                    if candidate:
+                        new_data_path = candidate
+
+        if new_data_path:
+            self._context["adata_id"] = new_data_path
+            self._context["adata_path"] = new_data_path
+
+    def _obtain_confirmed_plan(self, command: str, skip_identifiers: Optional[set[str]] = None) -> List[PlanStep]:
+        skip_identifiers = skip_identifiers or set()
         self._sync_builder_context()
-        plan = self.plan_builder.build(command)
+        plan = [
+            step for step in self.plan_builder.build(command) if step.identifier not in skip_identifiers
+        ]
         while True:
-            plan = self._ensure_bundle_integrity(plan)
+            plan = [
+                step
+                for step in self._ensure_bundle_integrity(plan)
+                if step.identifier not in skip_identifiers
+            ]
             self.user_io.display(_format_plan(plan))
             if self.user_io.confirm(CONFIRM_MESSAGES["approve_plan"], default=True):
                 return plan
@@ -410,17 +442,25 @@ class BioAnalysisAgent:
                     if idx.strip().isdigit()
                 }
                 plan = [step for i, step in enumerate(plan, start=1) if i not in indices]
-                plan = self._ensure_bundle_integrity(plan)
+                plan = [
+                    step
+                    for step in self._ensure_bundle_integrity(plan)
+                    if step.identifier not in skip_identifiers
+                ]
                 if not plan:
                     self.user_io.display(INFO_MESSAGES["all_steps_removed"])
                     self._sync_builder_context()
-                    plan = self.plan_builder.build(command)
-                    continue
+                    plan = [
+                        step
+                        for step in self.plan_builder.build(command)
+                        if step.identifier not in skip_identifiers
+                    ]
 
             available = {
                 ident: step
                 for ident, step in self.plan_builder.optional_steps.items()
-                if all(existing.identifier != ident for existing in plan)
+                if ident not in skip_identifiers
+                and all(existing.identifier != ident for existing in plan)
             }
             if available:
                 self.user_io.display(INFO_MESSAGES["optional_steps_available"])
@@ -442,7 +482,11 @@ class BioAnalysisAgent:
                             selected.append(ident)
                     for ident in selected:
                         plan = self._add_step_with_bundle(plan, available[ident])
-                    plan = self._ensure_bundle_integrity(plan)
+                    plan = [
+                        step
+                        for step in self._ensure_bundle_integrity(plan)
+                        if step.identifier not in skip_identifiers
+                    ]
             else:
                 self.user_io.display(INFO_MESSAGES["no_optional_steps"])
 
@@ -497,16 +541,134 @@ class BioAnalysisAgent:
                 changed = True
         return cleaned_plan if changed else list(cleaned_plan)
 
-    def _gather_step_parameters(self, step: PlanStep) -> Dict[str, Any]:
+    def _execute_step_with_retry(self, step: PlanStep) -> Tuple[str, bool]:
+        show_intro = True
+        force_reprompt = False
         while True:
-            params = self._collect_parameters(step)
+            status, error = self._run_plan_step(
+                step,
+                show_intro=show_intro,
+                force_reprompt=force_reprompt,
+            )
+            show_intro = False
+            force_reprompt = False
+            if status in {"success", "skipped"}:
+                return status, False
+            decision = self._handle_step_failure(step, error)
+            if decision == "retry":
+                self.user_io.display(f"Retrying {step.title}...")
+                force_reprompt = True
+                continue
+            if decision == "abort":
+                return status, True
+            return status, False
+
+    def _handle_step_failure(self, step: PlanStep, error: Optional[str]) -> str:
+        if error:
+            self.user_io.display(f"Step '{step.title}' failed: {error}")
+        if self.user_io.confirm(
+            CONFIRM_MESSAGES["retry_step"].format(step_title=step.title), default=True
+        ):
+            return "retry"
+        if self.user_io.confirm(CONFIRM_MESSAGES["failure_continue"], default=False):
+            return "skip"
+        return "abort"
+
+    def _display_step_intro(self, step: PlanStep) -> None:
+        self.user_io.display("")
+        self.user_io.display(f"== {step.title} ==")
+        if step.description:
+            self.user_io.display(step.description)
+
+    def _run_plan_step(
+        self,
+        step: PlanStep,
+        show_intro: bool = True,
+        force_reprompt: bool = False,
+    ) -> Tuple[str, Optional[str]]:
+        if show_intro:
+            self._display_step_intro(step)
+        params = self._gather_step_parameters(step, force_reprompt=force_reprompt)
+        if not self.user_io.confirm(
+            CONFIRM_MESSAGES["about_to_run"].format(step_title=step.title), default=True
+        ):
+            self.user_io.display(f"Skipping step: {step.title}")
+            self._logs.append(
+                ExecutionLogEntry(
+                    step_id=step.identifier,
+                    step_title=step.title,
+                    status="skipped",
+                    parameters=params,
+                    summary=None,
+                    figures=[],
+                )
+            )
+            return "skipped", None
+
+        result, status, error = self._execute_step(step, params)
+        figures = collect_figure_paths(result)
+        self._figures.extend(figures)
+        summary = result.get("summary_text") if isinstance(result, dict) else None
+
+        self._logs.append(
+            ExecutionLogEntry(
+                step_id=step.identifier,
+                step_title=step.title,
+                status=status,
+                parameters=params,
+                summary=summary,
+                figures=figures,
+                error=error,
+            )
+        )
+
+        if status == "success":
+            self._update_context_after_success(step, params, result)
+        self._sync_builder_context()
+        if summary:
+            self.user_io.display(f"Summary ({step.title}): {summary}")
+        elif result:
+            preview = {}
+            if isinstance(result, dict):
+                for key in ("data_scale", "observation_columns", "variable_columns", "layers"):
+                    if key in result:
+                        preview[key] = result[key]
+                    elif isinstance(result.get("results"), dict) and key in result["results"]:
+                        preview[key] = result["results"][key]
+                if preview:
+                    self.user_io.display(f"Summary ({step.title}): {json.dumps(preview, ensure_ascii=False)}")
+
+        return status, error
+
+    def _prepopulate_context_for_step(self, step: PlanStep) -> None:
+        if step.identifier != "cell_typing":
+            return
+        if _has_meaningful_value(self._context.get("question")):
+            return
+        suggestion = self._summarise_marker_context()
+        if suggestion:
+            self._context["marker_question_suggestion"] = suggestion
+            self.user_io.display(
+                "Auto-generated biological context suggestion:\n"
+                f"{suggestion}\nPress Enter to accept or provide your own description."
+            )
+
+    def _gather_step_parameters(
+        self,
+        step: PlanStep,
+        force_reprompt: bool = False,
+    ) -> Dict[str, Any]:
+        self._prepopulate_context_for_step(step)
+        allow_cached = not force_reprompt
+        while True:
+            params = self._collect_parameters(step, allow_cached=allow_cached)
+            allow_cached = True
             try:
                 prepared_params, display_meta = self._prepare_parameters(step, params)
             except ValueError as exc:
                 self.user_io.display(
                     TEMPLATE_ERROR_MESSAGES["parameter_preparation_failed"].format(error=exc)
                 )
-                continue
             summary_payload = dict(prepared_params)
             summary_payload.update(display_meta)
             self._display_parameter_summary(step, summary_payload)
@@ -516,10 +678,9 @@ class BioAnalysisAgent:
         serialisable: Dict[str, Any] = {}
         for key, value in params.items():
             if key == "marker_sets" and isinstance(value, dict):
-                cell_types = list(value.keys())
                 serialisable[key] = {
-                    "cell_type_count": len(cell_types),
-                    "preview": cell_types[:5],
+                    "cell_type_count": len(value),
+                    "panels": value,
                 }
             elif isinstance(value, Path):
                 serialisable[key] = str(value)
@@ -556,14 +717,22 @@ class BioAnalysisAgent:
                     params["marker_sets"] = markers
                     marker_source = "cached markers"
                 else:
-                    params["marker_sets"] = None
-                    marker_source = "auto-recommend"
-            expected = params.get("expected_types")
-            if isinstance(expected, str):
-                choices = [item.strip() for item in expected.split(",") if item.strip()]
-                params["expected_types"] = choices if choices else None
-            elif expected is not None and not isinstance(expected, list):
-                params["expected_types"] = list(expected)
+                    tool_instance = step.tool_cls()
+                    if not hasattr(tool_instance, "select_marker_sets"):
+                        raise ValueError("Cell typing tool cannot recommend marker sets.")
+                    marker_sets, summary_text, source_label, refined = tool_instance.select_marker_sets(
+                        dict(params),
+                        self.user_io,
+                        self._context,
+                    )
+                    params["marker_sets"] = marker_sets
+                    if summary_text:
+                        display_meta["marker_sets_summary"] = summary_text
+                    marker_source = source_label
+                    self._context["marker_sets"] = marker_sets
+                    if refined.get("question"):
+                        params["question"] = refined["question"]
+                        self._context["metadata_summary"] = refined["question"]
             question = params.get("question")
             if question is not None and not str(question).strip():
                 params.pop("question", None)
@@ -581,13 +750,87 @@ class BioAnalysisAgent:
                 display_meta["expected_types"] = params["expected_types"]
             if params.get("tissue_type"):
                 display_meta["tissue_type"] = params["tissue_type"]
+            if marker_source:
+                display_meta["marker_sets_source"] = marker_source
 
         return params, display_meta
 
-    def _collect_parameters(self, step: PlanStep) -> Dict[str, Any]:
+
+    def _collect_parameters(self, step: PlanStep, allow_cached: bool = True) -> Dict[str, Any]:
         params: Dict[str, Any] = {}
+        skip_names = {"marker_sets"}
+
+        ordered_prompts: List[ParameterPrompt] = []
+        question_prompt: Optional[ParameterPrompt] = None
+        output_prompt: Optional[ParameterPrompt] = None
         for prompt in step.param_prompts:
+            if prompt.name == "question":
+                question_prompt = prompt
+            elif prompt.name == "output_key":
+                output_prompt = prompt
+            else:
+                ordered_prompts.append(prompt)
+        if question_prompt:
+            ordered_prompts.insert(0, question_prompt)
+        if output_prompt and output_prompt not in ordered_prompts:
+            ordered_prompts.append(output_prompt)
+
+        for prompt in ordered_prompts:
+            if prompt.name in skip_names:
+                continue
+
+            cached = False
+            cached_value = None
+            if allow_cached:
+                cached, cached_value = self._resolve_cached_parameter(prompt)
+            if cached:
+                params[prompt.name] = cached_value
+                self._store_parameter_in_context(prompt, cached_value)
+                continue
+
             default = self._context.get(prompt.context_key or prompt.name, prompt.default)
+            if prompt.name == "question" and not _has_meaningful_value(default):
+                suggestion = self._context.get("marker_question_suggestion")
+                if suggestion:
+                    default = suggestion
+            if isinstance(default, str):
+                default = default.strip()
+
+            if prompt.name == "question" and default:
+                self.user_io.display("Default biological context:")
+                self.user_io.display(default)
+                addition = self.user_io.prompt(
+                    "Add any extra details (cell types, markers, notes) or press Enter to accept:"
+                ).strip()
+                if addition:
+                    default = f"{default} {addition}".strip()
+                params[prompt.name] = default
+                self._store_parameter_in_context(prompt, default)
+                self._context.pop("marker_question_suggestion", None)
+                guidance = self.user_io.prompt(
+                    "Add guidance for marker recommendation (e.g., emphasise certain cell types) or press Enter to continue:"
+                ).strip()
+                if guidance:
+                    self._context["marker_guidance"] = guidance
+                else:
+                    self._context.pop("marker_guidance", None)
+                if output_prompt and output_prompt.name not in params:
+                    current_name = self._context.get(
+                        output_prompt.context_key or output_prompt.name,
+                        output_prompt.default,
+                    )
+                    name_message = output_prompt.prompt
+                    if current_name is not None:
+                        name_message += f" (default: {current_name})"
+                    new_name = self.user_io.prompt(name_message).strip()
+                    value = (new_name or current_name)
+                    if isinstance(value, str):
+                        value = value.strip()
+                    if value:
+                        params[output_prompt.name] = value
+                        self._store_parameter_in_context(output_prompt, value)
+                continue
+
             prompt_message = prompt.prompt
             if default is not None:
                 prompt_message += f" (default: {default})"
@@ -619,11 +862,163 @@ class BioAnalysisAgent:
                 break
 
             if value is not None:
+                if isinstance(value, str) and prompt.type is str:
+                    value = value.strip()
                 params[prompt.name] = value
                 if isinstance(value, Path):
                     params[prompt.name] = str(value)
+                self._store_parameter_in_context(prompt, params[prompt.name])
 
         return params
+
+    def _resolve_cached_parameter(self, prompt: ParameterPrompt) -> Tuple[bool, Any]:
+        key = prompt.context_key or prompt.name
+        candidate_sources: List[Any] = []
+        if key and _has_meaningful_value(self._context.get(key)):
+            candidate_sources.append(self._context[key])
+        for entry in reversed(self._logs):
+            for lookup_key in {prompt.name, key} if key else {prompt.name}:
+                if lookup_key and lookup_key in entry.parameters:
+                    value = entry.parameters[lookup_key]
+                    if _has_meaningful_value(value):
+                        candidate_sources.append(value)
+            if candidate_sources:
+                break
+        for value in candidate_sources:
+            coerced = self._coerce_cached_value(value, prompt.type)
+            if _has_meaningful_value(coerced):
+                return True, coerced
+
+        inferred, inferred_value = self._infer_parameter_from_text(prompt)
+        if inferred:
+            return True, inferred_value
+        return False, None
+
+    def _coerce_cached_value(self, value: Any, target_type: Type) -> Any:
+        if value is None:
+            return None
+        if target_type is bool and isinstance(value, str):
+            try:
+                normalised = _normalise_bool(value)
+                if normalised is not None:
+                    return normalised
+            except Exception:
+                return value
+        if target_type is Path:
+            if isinstance(value, Path):
+                return str(value)
+            if isinstance(value, str):
+                return value
+        if isinstance(value, target_type):
+            return value
+        if isinstance(value, str):
+            try:
+                return _string_to_type(value, target_type)
+            except Exception:
+                return value
+        return value
+
+    def _store_parameter_in_context(self, prompt: ParameterPrompt, value: Any) -> None:
+        key = prompt.context_key or prompt.name
+        if not key or value is None:
+            return
+        stored = str(value) if isinstance(value, Path) else value
+        self._context[key] = stored
+
+    def _infer_parameter_from_text(self, prompt: ParameterPrompt) -> Tuple[bool, Any]:
+        targets = {prompt.name.lower()}
+        if prompt.context_key:
+            targets.add(prompt.context_key.lower())
+
+        texts: List[str] = []
+        if self._initial_command:
+            texts.append(self._initial_command)
+        for key in ("metadata_summary", "marker_guidance"):
+            value = self._context.get(key)
+            if isinstance(value, str) and value.strip():
+                texts.append(value)
+
+        for text in texts:
+            lowered = text.lower()
+            if any("adata" in target or "file_path" in target for target in targets):
+                path = _extract_dataset_path(text)
+                if path:
+                    return True, path
+            if any("tissue" in target for target in targets):
+                tissue = _extract_tissue_type(text)
+                if tissue:
+                    return True, tissue
+        return False, None
+
+    def _summarise_marker_context(self) -> Optional[str]:
+        entries: List[str] = []
+        if self._initial_command:
+            entries.append(f"Initial command: {self._initial_command}")
+        for log in self._logs:
+            parts = [f"{log.step_title} ({log.status})"]
+            if log.summary:
+                parts.append(f"Summary: {log.summary}")
+            if log.error:
+                parts.append(f"Error: {log.error}")
+            entries.append(" | ".join(parts))
+
+        if not entries:
+            return None
+
+        log_text = "\n".join(entries[-12:])
+        if len(log_text) > 4000:
+            log_text = log_text[-4000:]
+
+        llm = self._get_marker_context_llm()
+        if not llm:
+            return entries[-1]
+
+        system_prompt = LLM_SYSTEM_MESSAGES.get("marker_context_summary")
+        human_prompt = LLM_PROMPTS.get("marker_context_summary")
+        if not system_prompt or not human_prompt:
+            return entries[-1]
+
+        messages = [
+            SystemMessage(content=system_prompt),
+            HumanMessage(content=human_prompt.format(log_text=log_text)),
+        ]
+
+        try:
+            response = llm.invoke(messages)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Marker context summary request failed: %s", exc)
+            return entries[-1]
+
+        content = getattr(response, "content", None)
+        if isinstance(content, list):
+            content = " ".join(chunk.get("text", "") for chunk in content if isinstance(chunk, dict))
+        text = str(content or "").strip()
+        return text or entries[-1]
+
+    def _get_marker_context_llm(self) -> Optional[ChatOpenAI]:
+        if self._marker_context_llm is not None:
+            return self._marker_context_llm
+        if not self._openai_api_key:
+            return None
+        try:
+            self._marker_context_llm = ChatOpenAI(
+                model=self._marker_context_model,
+                temperature=0,
+                openai_api_key=self._openai_api_key,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Failed to initialise marker context LLM: %s", exc)
+            self._marker_context_llm = None
+        return self._marker_context_llm
+
+    def _determine_output_root(self) -> Path:
+        dataset_path = self._context.get("adata_id") or self._context.get("adata_path")
+        if dataset_path:
+            base_dir = Path(dataset_path).resolve().parent
+        else:
+            base_dir = Path.cwd()
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        return base_dir / f"analysis_agent_{timestamp}"
 
     def _execute_step(
         self, step: PlanStep, params: Dict[str, Any]
@@ -641,50 +1036,4 @@ class BioAnalysisAgent:
 
         return result, "success", None
 
-    def _update_context_after_success(
-        self,
-        step: PlanStep,
-        params: Dict[str, Any],
-        result: Dict[str, Any],
-    ) -> None:
-        if "adata_id" in params:
-            self._context["adata_id"] = params["adata_id"]
-            self._context.setdefault("adata_path", params["adata_id"])
-        if "file_path" in params:
-            self._context["adata_id"] = params["file_path"]
-            self._context["adata_path"] = params["file_path"]
-        if result.get("output_data"):
-            self._context["adata_id"] = result["output_data"]
-        if result.get("domain_assignments"):
-            self._context["last_domain_assignments"] = result["domain_assignments"]
-        if step.identifier == "cell_typing":
-            if result.get("marker_sets"):
-                self._context["marker_sets"] = result["marker_sets"]
-            elif params.get("marker_sets"):
-                self._context["marker_sets"] = params["marker_sets"]
-            if params.get("tissue_type"):
-                self._context["tissue_type"] = params["tissue_type"]
-            if params.get("expected_types"):
-                self._context["expected_cell_types"] = params["expected_types"]
-
-    def _determine_output_root(self) -> Path:
-        dataset_path = self._context.get("adata_id") or self._context.get("adata_path")
-        if dataset_path:
-            base_dir = Path(dataset_path).resolve().parent
-        else:
-            base_dir = Path.cwd()
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        return base_dir / f"analysis_agent_{timestamp}"
-
-__all__ = [
-    "BioAnalysisAgent",
-    "ConsoleUserIO",
-    "ExecutionLogEntry",
-    "UserIO",
-    "PlanBuilder",
-    "PlanStep",
-    "ParameterPrompt",
-    "AnalysisResult",
-    "create_plan_builder",
-    "resolve_dataset_path",
-]
+    

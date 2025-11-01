@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-import warnings
-
 import importlib
 import sys
+from pathlib import Path
+import warnings
 
 import dask.array as da
 import numpy as np
@@ -19,6 +18,11 @@ if not hasattr(da, "nanmedian"):
         return np.nanmedian(np_array, axis=axis, keepdims=keepdims)
 
     da.nanmedian = _nanmedian
+
+# Ensure project root is importable when tests run from a subdirectory
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 # Ensure top-level module alias for test imports
 sys_modules = importlib.import_module

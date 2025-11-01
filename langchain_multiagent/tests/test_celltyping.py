@@ -53,25 +53,22 @@ def test_cell_typing(marker_mock_data_path):
     # Test invalid parameters
     def test_invalid_typing_params():
         invalid_cases = [
-            # Invalid method
             {
                 "adata_id": processed_path,
-                "marker_sets": marker_sets,
-                "method": "invalid_method"
+                "marker_sets": ["not-a-dict"],
             }
         ]
-        
+
         for params in invalid_cases:
             results = typing_tool.invoke(params)
             assert results.get("error") == "validation_error" or "error" in results, \
                 f"Expected validation error for params: {params}"
-    
+
     # Test valid parameters
     def test_valid_typing_params():
         valid_params = {
             "adata_id": processed_path,
             "marker_sets": marker_sets,
-            "method": "scanpy",
             "output_key": "cell_type"
         }
         results = typing_tool.invoke(valid_params)
